@@ -32,7 +32,7 @@ button:focus-visible{outline:3px solid #fff;outline-offset:3px}
 </head>
 <body>
 <main>
-  <div class="sign"><div><h1 id="road">Tap Start</h1><div id="block"></div></div></div>
+  <div class="sign"><div><h1 id="road">Tap Start</h1><div id="block"></div><div id="near"></div></div></div>
   <div class="card"><div class="label">Next cross street</div><div id="next">–</div></div>
   <div class="card"><div class="label">Then</div><div id="then">–</div></div>
   <div class="card dash">
@@ -45,10 +45,11 @@ button:focus-visible{outline:3px solid #fff;outline-offset:3px}
   </div>
   <div id="status" role="status"></div>
   <button id="go">Start</button>
+  <button id="copy" hidden>Copy location</button>
 </main>
 <script>
 const $ = id => document.getElementById(id);
-let data = null, center = null, lastTry = 0, busy = false, heading = null, pos = null;
+let addr = [], addrAt = null, addrTry = 0, data = null, center = null, lastTry = 0, busy = false, heading = null, pos = null;
 
 // metres east (x) and north (y) from point a to point b
 const offset = (a, b) => ({
@@ -90,6 +91,41 @@ function segDist(a, b) {
   return Math.hypot(a.x + t * dx, a.y + t * dy);
 }
 
+// Virginia state address points (VGIN)
+async function loadAddr(p) {
+  if (Date.now() - addrTry < 5000 || (addrAt && len(offset(addrAt, p)) < 120)) return;
+  addrTry = Date.now();
+  const q = new URLSearchParams({
+    geometry: `${p.lon},${p.lat}`, geometryType: 'esriGeometryPoint', inSR: 4326, outSR: 4326,
+    distance: 300, units: 'esriSRUnit_Meter', spatialRel: 'esriSpatialRelIntersects',
+    outFields: 'ADDRNUM,STREET_NAME', returnGeometry: true, f: 'json'
+  });
+  try {
+    const r = await fetch('https://vginmaps.vdem.virginia.gov/arcgis/rest/services/VA_Base_Layers/VA_Address_Points/FeatureServer/0/query?' + q);
+    const j = await r.json();
+    if (!j.features) throw new Error();
+    addr = j.features.filter(f => f.geometry && f.attributes.STREET_NAME).map(f => ({
+      street: f.attributes.STREET_NAME.toLowerCase().trim(),
+      num: parseInt(f.attributes.ADDRNUM, 10),
+      at: { lat: f.geometry.y, lon: f.geometry.x }
+    })).filter(h => h.num >= 0);
+    addrAt = p;
+    show();
+  } catch (e) {
+    $('status').textContent = 'State address lookup failed. Block may be less accurate.';
+  }
+}
+
+function nearest(list, matches) {
+  let hit = null;
+  for (const h of list) {
+    if (!matches(h.street)) continue;
+    const d = len(offset(pos, h.at));
+    if (d < 120 && (!hit || d < hit.d)) hit = { d, num: h.num };
+  }
+  return hit;
+}
+
 function show() {
   if (!data || !pos) return;
   let best = null;
@@ -108,20 +144,18 @@ function show() {
   }
   if (!best || best.score > 80) {
     $('road').textContent = 'No named road';
-    $('block').textContent = '';
+    $('block').textContent = $('near').textContent = '';
     $('next').textContent = $('then').textContent = '–';
     return;
   }
   $('road').textContent = best.name;
 
-  let home = null;
-  for (const h of data.homes) {
-    if (h.street !== best.name.toLowerCase()) continue;
-    const d = len(offset(pos, h.at));
-    if (d < 120 && (!home || d < home.d)) home = { d, num: h.num };
-  }
+  const road = best.name.toLowerCase();
+  const home = nearest(addr, st => ` ${road} `.includes(` ${st} `))
+    || nearest(data.homes, st => st === road);
   $('block').textContent = !home ? 'Block unknown'
-    : home.num < 100 ? 'About unit block' : `About ${Math.floor(home.num / 100) * 100} block`;
+    : home.num < 100 ? 'Unit block' : `${Math.floor(home.num / 100) * 100} block`;
+  $('near').textContent = home ? `Nearest address ${home.num}` : '';
 
   const mine = new Set(data.ways.filter(w => w.name === best.name).flatMap(w => w.ids));
   const found = new Map();
@@ -147,6 +181,7 @@ function show() {
 $('go').onclick = () => {
   if (!navigator.geolocation) { $('status').textContent = 'This browser has no GPS access.'; return; }
   $('go').hidden = true;
+  $('copy').hidden = false;
   document.documentElement.requestFullscreen?.().catch(() => {});
   $('road').textContent = 'Finding you';
   navigator.wakeLock?.request('screen').catch(() => {});
@@ -157,6 +192,7 @@ $('go').onclick = () => {
     $('head').textContent = heading === null ? 'Start moving to set direction'
       : ['North','Northeast','East','Southeast','South','Southwest','West','Northwest'][Math.round(heading / 45) % 8] + 'bound\n' + Math.round(heading) % 360 + '°';
     if (!center || len(offset(center, pos)) > 300) load(pos);
+    loadAddr(pos);
     if (heading !== null) {
       $('arrow').setAttribute('transform', `rotate(${heading} 50 50)`);
       $('arrow').setAttribute('visibility', 'visible');
@@ -164,6 +200,22 @@ $('go').onclick = () => {
     show();
   }, e => { $('status').textContent = 'GPS error: ' + e.message + '. Allow location and reload.'; },
   { enableHighAccuracy: true, maximumAge: 1000 });
+};
+
+$('copy').onclick = async () => {
+  if (!pos) return;
+  const ll = `${pos.lat.toFixed(5)},${pos.lon.toFixed(5)}`;
+  const parts = [$('road').textContent, $('block').textContent,
+    heading === null ? '' : $('head').textContent.split('\n')[0],
+    $('next').textContent.startsWith('–') ? '' : 'Next cross: ' + $('next').textContent.replace('\n', ', '),
+    ll, 'https://maps.google.com/?q=' + ll];
+  try {
+    await navigator.clipboard.writeText(parts.filter(Boolean).join('\n'));
+    $('copy').textContent = 'Copied';
+  } catch (e) {
+    $('copy').textContent = 'Copy failed';
+  }
+  setTimeout(() => $('copy').textContent = 'Copy location', 2000);
 };
 </script>
 </body>
