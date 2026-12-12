@@ -2,29 +2,48 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Cross Street</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0d1420">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%23006b45'/%3E%3Cpath d='M50 18L76 80L50 65L24 80Z' fill='%23fff'/%3E%3C/svg%3E">
+<link href="https://fonts.googleapis.com/css2?family=Overpass:wght@500;700;900&display=swap" rel="stylesheet">
+<title>Open Nav</title>
 <style>
-html,body{margin:0;background:#000;color:#fff;font-family:system-ui,sans-serif}
-main{padding:16px;min-height:100vh;box-sizing:border-box;display:flex;flex-direction:column;gap:16px}
-.sign{background:#00643c;border:3px solid #fff;border-radius:12px;padding:16px}
-h1{margin:0;font-size:2.4rem;overflow-wrap:anywhere}
-#next{font-size:2rem;font-weight:700;color:#ffd200;overflow-wrap:anywhere}
-.dim{color:#bbb;font-size:1.1rem}
-button{font-size:1.3rem;padding:16px;border:0;border-radius:10px;background:#ffd200;color:#000}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{margin:0;background:#0d1420;color:#f4f7fb;font-family:Overpass,system-ui,sans-serif}
+main{max-width:520px;margin:auto;min-height:100vh;min-height:100dvh;display:flex;flex-direction:column;gap:14px;padding:calc(14px + env(safe-area-inset-top)) 14px calc(14px + env(safe-area-inset-bottom))}
+.sign{background:#006b45;border-radius:18px;padding:6px}
+.sign>div{border:3px solid #fff;border-radius:13px;padding:16px;text-align:center}
+h1{margin:0;font-size:2.5rem;line-height:1.1;font-weight:900;overflow-wrap:anywhere}
+#block{font-size:1.5rem;font-weight:700;margin-top:6px}
+.card{background:#1a2435;border-radius:18px;padding:16px 18px}
+.label{color:#9fb0c8;font-size:1rem;font-weight:500}
+#next,#then{white-space:pre-line;overflow-wrap:anywhere;line-height:1.2;margin-top:4px}
+#next{font-size:2.1rem;font-weight:900;color:#ffd21f}
+#then{font-size:1.4rem;font-weight:700}
+.dash{margin-top:auto;display:flex;align-items:center;justify-content:space-between;gap:12px}
+#head{font-size:1.7rem;font-weight:900}
+#head{white-space:pre-line}
+#status{color:#ffb4a8;font-size:1rem;text-align:center}
+#status:empty{display:none}
+button{font:900 1.4rem Overpass,system-ui,sans-serif;padding:18px;border:0;border-radius:18px;background:#ffd21f;color:#0d1420}
+button:focus-visible{outline:3px solid #fff;outline-offset:3px}
 </style>
 </head>
 <body>
 <main>
-  <div class="sign"><h1 id="road">Tap Start</h1><div id="block" style="font-size:1.8rem;font-weight:700"></div><div id="head"></div></div>
-  <div><div class="dim">Next cross street</div><div id="next">–</div></div>
-  <div><div class="dim">Then</div><div id="then" style="font-size:1.4rem">–</div></div>
-  <div class="dim" id="status"></div>
-  <svg viewBox="0 0 100 100" width="110" height="110" style="align-self:flex-end;flex:none" role="img" aria-label="Compass showing direction of travel">
-    <circle cx="50" cy="50" r="48" fill="none" stroke="#fff" stroke-width="2"/>
-    <g fill="#fff" font-size="14" text-anchor="middle"><text x="50" y="17">N</text><text x="88" y="55">E</text><text x="50" y="93">S</text><text x="12" y="55">W</text></g>
-    <path id="arrow" d="M50 22L62 68L50 59L38 68Z" fill="#ffd200" visibility="hidden"/>
-  </svg>
+  <div class="sign"><div><h1 id="road">Tap Start</h1><div id="block"></div></div></div>
+  <div class="card"><div class="label">Next cross street</div><div id="next">–</div></div>
+  <div class="card"><div class="label">Then</div><div id="then">–</div></div>
+  <div class="card dash">
+    <div><div class="label">Heading</div><div id="head">–</div></div>
+    <svg viewBox="0 0 100 100" width="130" height="130" style="flex:none" role="img" aria-label="Compass showing direction of travel">
+      <circle cx="50" cy="50" r="48" fill="#0d1420" stroke="#4a5b78" stroke-width="3"/>
+      <g fill="#f4f7fb" font-size="14" font-weight="900" text-anchor="middle"><text x="50" y="18">N</text><text x="87" y="55">E</text><text x="50" y="92">S</text><text x="13" y="55">W</text></g>
+      <path id="arrow" d="M50 22L63 70L50 61L37 70Z" fill="#ffd21f" visibility="hidden"/>
+    </svg>
+  </div>
+  <div id="status" role="status"></div>
   <button id="go">Start</button>
 </main>
 <script>
@@ -120,7 +139,7 @@ function show() {
     }
   }
   const list = [...found].sort((a, b) => a[1] - b[1])
-    .map(([n, d]) => `${n}, ${Math.round(d * 3.281 / 10) * 10} ft`);
+    .map(([n, d]) => `${n}\n${Math.round(d * 3.281 / 10) * 10} ft`);
   $('next').textContent = list[0] || 'None nearby';
   $('then').textContent = list[1] || '–';
 }
@@ -128,6 +147,7 @@ function show() {
 $('go').onclick = () => {
   if (!navigator.geolocation) { $('status').textContent = 'This browser has no GPS access.'; return; }
   $('go').hidden = true;
+  document.documentElement.requestFullscreen?.().catch(() => {});
   $('road').textContent = 'Finding you';
   navigator.wakeLock?.request('screen').catch(() => {});
   navigator.geolocation.watchPosition(g => {
@@ -135,7 +155,7 @@ $('go').onclick = () => {
     pos = { lat: c.latitude, lon: c.longitude };
     if (c.speed > 2 && Number.isFinite(c.heading)) heading = c.heading;
     $('head').textContent = heading === null ? 'Start moving to set direction'
-      : ['North','Northeast','East','Southeast','South','Southwest','West','Northwest'][Math.round(heading / 45) % 8] + 'bound, ' + Math.round(heading) % 360 + '°';
+      : ['North','Northeast','East','Southeast','South','Southwest','West','Northwest'][Math.round(heading / 45) % 8] + 'bound\n' + Math.round(heading) % 360 + '°';
     if (!center || len(offset(center, pos)) > 300) load(pos);
     if (heading !== null) {
       $('arrow').setAttribute('transform', `rotate(${heading} 50 50)`);
