@@ -49,7 +49,8 @@ button:focus-visible{outline:3px solid #fff;outline-offset:3px}
 </main>
 <script>
 const $ = id => document.getElementById(id);
-let addr = [], addrAt = null, addrTry = 0, data = null, center = null, lastTry = 0, busy = false, heading = null, pos = null;
+const servers = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter'];
+let server = 0, addr = [], addrAt = null, addrTry = 0, data = null, center = null, lastTry = 0, busy = false, heading = null, pos = null;
 
 // metres east (x) and north (y) from point a to point b
 const offset = (a, b) => ({
@@ -63,7 +64,8 @@ async function load(p) {
   busy = true; lastTry = Date.now();
   const q = `[out:json][timeout:20];way(around:800,${p.lat},${p.lon})[highway~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street)(_link)?$"];out body;>;out skel qt;nwr(around:800,${p.lat},${p.lon})["addr:housenumber"]["addr:street"];out center;`;
   try {
-    const r = await fetch('https://overpass-api.de/api/interpreter', {
+    const r = await fetch(servers[server], {
+      signal: AbortSignal.timeout(25000),
       method: 'POST', body: new URLSearchParams({ data: q })
     });
     if (!r.ok) throw new Error('server ' + r.status);
@@ -79,7 +81,9 @@ async function load(p) {
     $('status').textContent = '';
     show();
   } catch (e) {
-    $('status').textContent = 'Map download failed (' + e.message + '). Retrying.';
+    server = (server + 1) % servers.length;
+    $('status').textContent = 'Map server busy. Trying the backup.';
+    lastTry = Date.now() - 10000; // retry in 5 s
   }
   busy = false;
 }
@@ -189,7 +193,7 @@ $('go').onclick = () => {
     const c = g.coords;
     pos = { lat: c.latitude, lon: c.longitude };
     if (c.speed > 2 && Number.isFinite(c.heading)) heading = c.heading;
-    $('head').textContent = heading === null ? 'Start moving to set direction'
+    $('head').textContent = heading === null ? 'Not moving'
       : ['North','Northeast','East','Southeast','South','Southwest','West','Northwest'][Math.round(heading / 45) % 8] + 'bound\n' + Math.round(heading) % 360 + '°';
     if (!center || len(offset(center, pos)) > 300) load(pos);
     loadAddr(pos);
@@ -201,6 +205,11 @@ $('go').onclick = () => {
   }, e => { $('status').textContent = 'GPS error: ' + e.message + '. Allow location and reload.'; },
   { enableHighAccuracy: true, maximumAge: 1000 });
 };
+
+// retry even when parked and GPS sends no new fixes
+setInterval(() => {
+  if (pos && (!center || len(offset(center, pos)) > 300)) load(pos);
+}, 5000);
 
 $('copy').onclick = async () => {
   if (!pos) return;
