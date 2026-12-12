@@ -49,8 +49,7 @@ button:focus-visible{outline:3px solid #fff;outline-offset:3px}
 </main>
 <script>
 const $ = id => document.getElementById(id);
-const servers = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter'];
-let server = 0, addr = [], addrAt = null, addrTry = 0, data = null, center = null, lastTry = 0, busy = false, heading = null, pos = null;
+let data = null, center = null, lastTry = 0, busy = false, heading = null, pos = null;
 
 // metres east (x) and north (y) from point a to point b
 const offset = (a, b) => ({
@@ -59,67 +58,28 @@ const offset = (a, b) => ({
 });
 const len = v => Math.hypot(v.x, v.y);
 
-// Backup: Virginia state road centerlines (VGIN)
-async function fromState(p) {
-  const q = new URLSearchParams({
-    geometry: `${p.lon},${p.lat}`, geometryType: 'esriGeometryPoint', inSR: 4326, outSR: 4326,
-    distance: 600, units: 'esriSRUnit_Meter', spatialRel: 'esriSpatialRelIntersects',
-    outFields: '*', returnGeometry: true, f: 'json'
-  });
-  const layers = await Promise.all([1, 2, 5].map(async n => {
-    const r = await fetch(`https://gismaps.vdem.virginia.gov/arcgis/rest/services/VA_Base_Layers/VBMP_RCL/MapServer/${n}/query?${q}`,
-      { signal: AbortSignal.timeout(15000) });
-    if (!r.ok) throw new Error('server ' + r.status);
-    const j = await r.json();
-    if (!j.features) throw new Error(j.error?.message || 'bad reply');
-    return j.features;
-  }));
-  const nodes = new Map(), ways = [];
-  for (const f of layers.flat()) {
-    const at = Object.fromEntries(Object.entries(f.attributes).map(([k, v]) => [k.toLowerCase(), v]));
-    const pick = re => { const k = Object.keys(at).find(k => re.test(k) && String(at[k] ?? '').trim()); return k ? String(at[k]).trim() : ''; };
-    const name = pick(/^full_?(st_?)?name$/) ||
-      [pick(/^st_?(pre_?dir|prefix)$/), pick(/^st_?name$/), pick(/^st_?(pos_?typ|type)$/), pick(/^st_?(pos_?dir|suffix)$/)].filter(Boolean).join(' ');
-    if (!name) continue;
-    for (const path of f.geometry?.paths || []) {
-      const ids = path.map(([lon, lat]) => {
-        const id = lat.toFixed(5) + ',' + lon.toFixed(5);
-        nodes.set(id, { lat, lon });
-        return id;
-      });
-      ways.push({ name, ids });
-    }
-  }
-  if (!ways.length) throw new Error('no roads returned');
-  return { nodes, ways, homes: [] };
-}
-
-// Primary: OpenStreetMap
-async function fromOsm(p) {
-  const q = `[out:json][timeout:20];way(around:800,${p.lat},${p.lon})[highway~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street)(_link)?$"];out body;>;out skel qt;`;
-  const url = servers[server];
-  const r = await fetch(url, { method: 'POST', body: new URLSearchParams({ data: q }), signal: AbortSignal.timeout(20000) });
-  if (!r.ok) { throw new Error('server ' + r.status); }
-  const els = (await r.json()).elements;
-  const nodes = new Map(els.filter(e => e.type === 'node').map(e => [e.id, e]));
-  const ways = els.filter(e => e.type === 'way' && e.tags?.highway)
-    .map(w => ({ name: w.tags.name || w.tags.ref, ids: w.nodes })).filter(w => w.name);
-  return { nodes, ways, homes: [] };
-}
-
 async function load(p) {
-  if (busy || Date.now() - lastTry < 15000) return;
+  if (busy || Date.now() - lastTry < 30000) return;
   busy = true; lastTry = Date.now();
-  let why = '';
+  const q = `[out:json][timeout:20];way(around:800,${p.lat},${p.lon})[highway~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street)(_link)?$"];out body;>;out skel qt;nwr(around:800,${p.lat},${p.lon})["addr:housenumber"]["addr:street"];out center;`;
   try {
-    try { data = await fromOsm(p); }
-    catch (e) { why = e.message; server = (server + 1) % servers.length; data = await fromState(p); }
-    center = p;
-    $('status').textContent = why ? `Using state map. OpenStreetMap: ${why}` : '';
+    const r = await fetch('https://overpass-api.de/api/interpreter', {
+      method: 'POST', body: new URLSearchParams({ data: q })
+    });
+    const text = await r.text();
+    if (!r.ok || !text.startsWith('{')) throw new Error('server busy, ' + r.status);
+    const els = JSON.parse(text).elements;
+    const nodes = new Map(els.filter(e => e.type === 'node').map(e => [e.id, e]));
+    const ways = els.filter(e => e.type === 'way' && e.tags?.highway)
+      .map(w => ({ name: w.tags.name || w.tags.ref, ids: w.nodes })).filter(w => w.name);
+    const homes = els.filter(e => e.tags?.['addr:housenumber'] && e.tags['addr:street'])
+      .map(e => ({ street: e.tags['addr:street'].toLowerCase(), num: parseInt(e.tags['addr:housenumber'], 10), at: e.center || e }))
+      .filter(h => h.num >= 0);
+    data = { nodes, ways, homes }; center = p;
+    $('status').textContent = '';
     show();
   } catch (e) {
-    $('status').textContent = `No map yet. OpenStreetMap: ${why}. State: ${e.message}. Retrying.`;
-    lastTry = Date.now(); // wait before retrying so the servers don't block us
+    $('status').textContent = 'Map download failed (' + e.message + '). Retrying in 30 seconds.';
   }
   busy = false;
 }
@@ -129,31 +89,6 @@ function segDist(a, b) {
   const dx = b.x - a.x, dy = b.y - a.y;
   const t = Math.max(0, Math.min(1, -(a.x * dx + a.y * dy) / (dx * dx + dy * dy || 1)));
   return Math.hypot(a.x + t * dx, a.y + t * dy);
-}
-
-// Virginia state address points (VGIN)
-async function loadAddr(p) {
-  if (Date.now() - addrTry < 5000 || (addrAt && len(offset(addrAt, p)) < 120)) return;
-  addrTry = Date.now();
-  const q = new URLSearchParams({
-    geometry: `${p.lon},${p.lat}`, geometryType: 'esriGeometryPoint', inSR: 4326, outSR: 4326,
-    distance: 300, units: 'esriSRUnit_Meter', spatialRel: 'esriSpatialRelIntersects',
-    outFields: 'ADDRNUM,STREET_NAME', returnGeometry: true, f: 'json'
-  });
-  try {
-    const r = await fetch('https://vginmaps.vdem.virginia.gov/arcgis/rest/services/VA_Base_Layers/VA_Address_Points/FeatureServer/0/query?' + q);
-    const j = await r.json();
-    if (!j.features) throw new Error();
-    addr = j.features.filter(f => f.geometry && f.attributes.STREET_NAME).map(f => ({
-      street: f.attributes.STREET_NAME.toLowerCase().trim(),
-      num: parseInt(f.attributes.ADDRNUM, 10),
-      at: { lat: f.geometry.y, lon: f.geometry.x }
-    })).filter(h => h.num >= 0);
-    addrAt = p;
-    show();
-  } catch (e) {
-    $('status').textContent = 'State address lookup failed. Block may be less accurate.';
-  }
 }
 
 function nearest(list, matches) {
@@ -191,8 +126,7 @@ function show() {
   $('road').textContent = best.name;
 
   const road = best.name.toLowerCase();
-  const home = nearest(addr, st => ` ${road} `.includes(` ${st} `))
-    || nearest(data.homes, st => st === road);
+  const home = nearest(data.homes, st => st === road);
   $('block').textContent = !home ? 'Block unknown'
     : home.num < 100 ? 'Unit block' : `${Math.floor(home.num / 100) * 100} block`;
   $('near').textContent = home ? `Nearest address ${home.num}` : '';
@@ -232,7 +166,6 @@ $('go').onclick = () => {
     $('head').textContent = heading === null ? 'Not moving'
       : ['North','Northeast','East','Southeast','South','Southwest','West','Northwest'][Math.round(heading / 45) % 8] + 'bound\n' + Math.round(heading) % 360 + '°';
     if (!center || len(offset(center, pos)) > 300) load(pos);
-    loadAddr(pos);
     if (heading !== null) {
       $('arrow').setAttribute('transform', `rotate(${heading} 50 50)`);
       $('arrow').setAttribute('visibility', 'visible');
