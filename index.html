@@ -62,7 +62,7 @@ const len = v => Math.hypot(v.x, v.y);
 async function load(p) {
   if (busy || Date.now() - lastTry < 15000) return;
   busy = true; lastTry = Date.now();
-  const q = `[out:json][timeout:20];way(around:800,${p.lat},${p.lon})[highway~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street)(_link)?$"];out body;>;out skel qt;nwr(around:800,${p.lat},${p.lon})["addr:housenumber"]["addr:street"];out center;`;
+  const q = `[out:json][timeout:20];way(around:600,${p.lat},${p.lon})[highway~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street)(_link)?$"];out body;>;out skel qt;`;
   try {
     const r = await fetch(servers[server], {
       signal: AbortSignal.timeout(25000),
@@ -82,7 +82,7 @@ async function load(p) {
     show();
   } catch (e) {
     server = (server + 1) % servers.length;
-    $('status').textContent = 'Map server busy. Trying the backup.';
+    $('status').textContent = `Map server ${server ? 1 : 2} failed (${e.message}). Trying the other.`;
     lastTry = Date.now() - 10000; // retry in 5 s
   }
   busy = false;
