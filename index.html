@@ -46,6 +46,8 @@ button:focus-visible{outline:3px solid #fff;outline-offset:3px}
   <div id="status" role="status"></div>
   <button id="go">Start</button>
   <button id="copy" hidden>Copy location</button>
+  <button id="dl">Download map (12 miles around me)</button>
+  <div class="label" id="saved">No saved map yet</div>
 </main>
 <script>
 const $ = id => document.getElementById(id);
@@ -58,7 +60,90 @@ const offset = (a, b) => ({
 });
 const len = v => Math.hypot(v.x, v.y);
 
+// ---- saved map for offline use ----
+const RADIUS = 20000; // metres
+let offline = null;
+
+const store = (mode, run) => new Promise((resolve, reject) => {
+  const open = indexedDB.open('opennav', 1);
+  open.onupgradeneeded = () => open.result.createObjectStore('map');
+  open.onerror = () => reject(open.error);
+  open.onsuccess = () => {
+    const tx = open.result.transaction('map', mode), req = run(tx.objectStore('map'));
+    tx.oncomplete = () => resolve(req.result);
+    tx.onerror = tx.onabort = () => reject(tx.error);
+  };
+});
+
+function savedNote() {
+  if (offline) $('saved').textContent = 'Saved map from ' + new Date(offline.when).toLocaleDateString();
+}
+try {
+  store('readonly', s => s.get('area')).then(m => { offline = m || null; savedNote(); }).catch(() => {});
+} catch (e) {}
+
+// only the roads and addresses near p, so each update stays fast
+function nearby(p) {
+  const close = n => Math.abs(n.lat - p.lat) < 0.008 && Math.abs(n.lon - p.lon) < 0.01;
+  return {
+    nodes: offline.nodes,
+    ways: offline.ways.filter(w => w.ids.some(id => close(offline.nodes.get(id)))),
+    homes: offline.homes.filter(h => close(h.at))
+  };
+}
+
+$('dl').onclick = () => {
+  if (!navigator.geolocation) return;
+  $('dl').disabled = true;
+  $('saved').textContent = 'Downloading. Keep this screen open; it can take a few minutes.';
+  navigator.geolocation.getCurrentPosition(async g => {
+    const at = { lat: g.coords.latitude, lon: g.coords.longitude };
+    const around = `(around:${RADIUS},${at.lat},${at.lon})`;
+    const q = `[out:json][timeout:180];way${around}[highway~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street)(_link)?$"];out body;>;out skel qt;nwr${around}["addr:housenumber"]["addr:street"];out center;`;
+    let why = '';
+    for (const url of ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter']) {
+      try {
+        const r = await fetch(url, { method: 'POST', body: new URLSearchParams({ data: q }) });
+        const text = await r.text();
+        if (!r.ok || !text.startsWith('{')) throw new Error('server busy, ' + r.status);
+        const json = JSON.parse(text);
+        if (json.remark) throw new Error('incomplete download');
+        const els = json.elements;
+        const map = {
+          at, when: Date.now(),
+          nodes: new Map(els.filter(e => e.type === 'node').map(e => [e.id, { lat: e.lat, lon: e.lon }])),
+          ways: els.filter(e => e.type === 'way' && e.tags?.highway)
+            .map(w => ({ name: w.tags.name || w.tags.ref, ids: w.nodes })).filter(w => w.name),
+          homes: els.filter(e => e.tags?.['addr:housenumber'] && e.tags['addr:street'])
+            .map(e => ({ street: e.tags['addr:street'].toLowerCase(), num: parseInt(e.tags['addr:housenumber'], 10),
+              at: e.center || { lat: e.lat, lon: e.lon } })).filter(h => h.num >= 0)
+        };
+        if (!map.ways.length) throw new Error('no roads returned');
+        await store('readwrite', s => s.put(map, 'area'));
+        navigator.storage?.persist?.();
+        offline = map; center = null;
+        savedNote();
+        $('dl').disabled = false;
+        return;
+      } catch (e) { why = e.message; }
+    }
+    $('saved').textContent = 'Download failed (' + why + '). Try again later on Wi-Fi.';
+    $('dl').disabled = false;
+  }, e => {
+    $('saved').textContent = 'GPS error: ' + e.message;
+    $('dl').disabled = false;
+  }, { enableHighAccuracy: true, timeout: 30000 });
+};
+
+if (navigator.serviceWorker) navigator.serviceWorker.register('sw.js').catch(() => {});
+
 async function load(p) {
+  if (offline && len(offset(offline.at, p)) < RADIUS - 900) {
+    data = nearby(p); center = p;
+    $('status').textContent = '';
+    show();
+    return;
+  }
   if (busy || Date.now() - lastTry < 30000) return;
   busy = true; lastTry = Date.now();
   const q = `[out:json][timeout:20];way(around:800,${p.lat},${p.lon})[highway~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street)(_link)?$"];out body;>;out skel qt;nwr(around:800,${p.lat},${p.lon})["addr:housenumber"]["addr:street"];out center;`;
